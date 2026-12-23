@@ -1,0 +1,79 @@
+﻿<!doctype html>
+<html lang="en-GB">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#142c28">
+    <title>Bus Tracker | Journey planner</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin>
+    <link rel="stylesheet" href="/styles.css">
+    <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin></script>
+    <script defer src="/Bus_tracker.js"></script>
+</head>
+<body>
+    <header class="masthead">
+        <div class="frame topbar">
+            <a class="brand" href="/" aria-label="Bus Tracker home"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 11h16M7 19v2m10-2v2M8 15h1m6 0h1"/></svg></span> Bus Tracker</a>
+            <div class="region">
+                <label>Country<select id="country"><option value="gb">United Kingdom</option></select></label>
+                <label>City<select id="city"><option value="london">London</option><option value="manchester">Greater Manchester</option></select></label>
+            </div>
+        </div>
+    </header>
+    <main class="frame">
+        <div class="intro">
+            <div><p class="overline" id="network"><span></span> Transport for London</p>
+            <h1>Plan your bus journey</h1>
+            <p>Find the quickest bus route and check departures near you.</p></div>
+        </div>
+        <div class="dashboard">
+            <section class="card planner" aria-labelledby="planner-heading">
+                <div class="card-heading"><div class="symbol" aria-hidden="true">↳</div><h2 id="planner-heading">Journey planner</h2><button type="button" class="subtle swap" id="swap" aria-label="Swap start and destination" title="Swap start and destination">⇅</button></div>
+                <form id="plan">
+                    <div class="fields">
+                        <div class="field">
+                            <label for="from">From</label>
+                            <input id="from" role="combobox" aria-autocomplete="list" aria-controls="from-options" aria-expanded="false" placeholder="Enter a starting point" autocomplete="off" maxlength="120" required>
+                            <div id="from-options" class="suggestions" role="listbox" hidden></div>
+                        </div>
+                        <div class="field destination">
+                            <label for="to">To</label>
+                            <input id="to" role="combobox" aria-autocomplete="list" aria-controls="to-options" aria-expanded="false" placeholder="Enter a destination" autocomplete="off" maxlength="120" required>
+                            <div id="to-options" class="suggestions" role="listbox" hidden></div>
+                        </div>
+                    </div>
+                    <div id="featured-places" class="featured-places" aria-label="Popular destinations"></div>
+                    <button type="button" class="location" id="locate"><span aria-hidden="true">◎</span> <span id="location-label">Use my location</span></button>
+                    <p id="geo-status" class="status" role="status" hidden></p>
+                    <button class="primary" id="route-submit" type="submit">Find routes <span aria-hidden="true">→</span></button>
+                </form>
+                <p id="plan-status" class="status" role="status"></p>
+                <div id="routes"></div>
+                <div id="steps"></div>
+            </section>
+            <section class="card map-card" aria-labelledby="map-heading">
+                <div class="card-heading"><div class="symbol" aria-hidden="true">◇</div><h2 id="map-heading">Journey map</h2><label class="toggle"><input type="checkbox" id="track" checked> Live buses</label></div>
+                <div class="map-wrap">
+                    <div id="map" aria-label="Interactive bus journey map"></div>
+                    <p id="map-error" class="map-error" hidden>The map could not load. Journey details are still available.</p>
+                </div>
+                <div class="map-footer">
+                    <div class="legend"><span><i class="key route-key"></i> Route</span><span><i class="key stop-key"></i> Stop</span><span><i class="key bus-key"></i> Bus</span><span><i class="key user-key"></i> You</span></div>
+                    <p id="vehicle-status" role="status"></p>
+                </div>
+            </section>
+            <section class="card departures" aria-labelledby="departure-heading">
+                <div class="card-heading"><div class="symbol" aria-hidden="true">◷</div><h2 id="departure-heading">Nearby departures</h2><button class="subtle" id="refresh" aria-label="Refresh departures" title="Refresh departures">↻</button></div>
+                <label class="stop-select" for="stops">Bus stop</label>
+                <select id="stops" disabled><option>Finding nearby stops…</option></select>
+                <p id="departure-status" class="status" role="status"></p>
+                <ul id="departures" class="departure-list"></ul>
+            </section>
+        </div>
+        <footer><span>Powered by TfL Open Data and TransCAPI (NaPTAN and Bus Open Data Service).</span> Contains public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</a>. Place search by Photon. © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</footer>
+    </main>
+</body>
+</html>
