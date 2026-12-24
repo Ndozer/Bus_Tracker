@@ -1,6 +1,7 @@
 ﻿const { createServer } = require('node:http');
 const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
+const { Worker } = require('node:worker_threads');
 
 try {
     process.loadEnvFile();
@@ -42,7 +43,7 @@ async function upstream(base, path, query, provider, headers) {
     const url = new URL(path, base);
     url.search = new URLSearchParams(query);
     try {
-        const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+        const response = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
         if (!response.ok) {
             const message = response.status === 429 ? ' is busy. Try again shortly.' : ' is temporarily unavailable.';
             throw failure(502, provider + message);
@@ -62,6 +63,42 @@ function trans(path, query) {
     const key = process.env.TRANSCAPI_API_KEY;
     if (!key) throw failure(503, 'The server needs a TransCAPI key for this feed.');
     return upstream('https://api.transcapi.com', path, query, 'TransCAPI', { 'X-Api-Key': key });
+}
+
+const railModes = new Set(['train', 'rail', 'national-rail', 'tube', 'subway', 'overground', 'dlr', 'elizabeth-line', 'tflrail', 'tram', 'light_rail', 'metro']);
+function isWalking(mode) { return mode === 'walking' || mode === 'walk'; }
+function isBus(mode) { return mode === 'bus' || mode === 'coach'; }
+function matchesMode(mode, selection) {
+    return selection === 'bus' ? isBus(mode) : selection === 'train' ? railModes.has(mode) && mode !== 'tram' : isBus(mode) || railModes.has(mode);
+}
+
+let timetableWorker;
+let requestId = 0;
+const pendingTimetable = new Map();
+function timetable(action, params) {
+    if (!timetableWorker) {
+        const worker = new Worker(join(__dirname, 'manchester-timetable.js'));
+        timetableWorker = worker;
+        worker.on('message', ({ id, result, error }) => {
+            const pending = pendingTimetable.get(id);
+            if (!pending) return;
+            pendingTimetable.delete(id);
+            if (error) pending.reject(failure(502, error));
+            else pending.resolve(result);
+        });
+        worker.on('error', error => console.error('Timetable worker:', error.message));
+        worker.on('exit', () => {
+            if (timetableWorker !== worker) return;
+            timetableWorker = undefined;
+            for (const pending of pendingTimetable.values()) pending.reject(failure(502, 'Manchester timetable service restarted. Please retry.'));
+            pendingTimetable.clear();
+        });
+    }
+    const id = ++requestId;
+    return new Promise((resolve, reject) => {
+        pendingTimetable.set(id, { resolve, reject });
+        timetableWorker.postMessage({ id, action, params });
+    });
 }
 
 let nextPhotonRequest = 0;
@@ -84,35 +121,46 @@ function flattenStops(stops) {
     return stops.flatMap(stop => [stop, ...flattenStops(stop.children || [])]);
 }
 
-async function nearby(cityId, lat, lon) {
+async function nearby(cityId, lat, lon, selection) {
     if (cityId === 'london') {
-        const data = await tfl('/StopPoint', { lat, lon, radius: 750, stopTypes: 'NaptanPublicBusCoachTram', modes: 'bus', useStopPointHierarchy: false });
-        return [...new Map(flattenStops(data.stopPoints || []).filter(stop => stop.stopType === 'NaptanPublicBusCoachTram')
-            .map(stop => [stop.id, { id: stop.id, name: stop.commonName, indicator: stop.stopLetter, coords: point(stop.lat, stop.lon), distance: stop.distance }])).values()]
+        if (selection === 'all') {
+            const [bus, rail] = await Promise.all([nearby(cityId, lat, lon, 'bus'), nearby(cityId, lat, lon, 'train')]);
+            return [...new Map([...bus.slice(0, 8), ...rail.slice(0, 8)].map(stop => [stop.id, stop])).values()]
+                .sort((a, b) => a.distance - b.distance);
+        }
+        const railTypes = 'NaptanMetroStation,NaptanRailStation,NaptanMetroPlatform,NaptanRailPlatform';
+        const stopTypes = selection === 'bus' ? 'NaptanPublicBusCoachTram' : selection === 'train' ? railTypes : 'NaptanPublicBusCoachTram,' + railTypes;
+        const data = await tfl('/StopPoint', { lat, lon, radius: selection === 'bus' ? 750 : 1500, stopTypes, useStopPointHierarchy: false });
+        return [...new Map(flattenStops(data.stopPoints || []).filter(stop => (stop.modes || []).some(mode => matchesMode(mode, selection)))
+            .map(stop => [stop.id, { id: stop.id, name: stop.commonName, indicator: stop.stopLetter, coords: point(stop.lat, stop.lon), distance: stop.distance,
+                mode: (stop.modes || []).filter(mode => matchesMode(mode, selection)).join(', ') }])).values()]
             .filter(stop => stop.id && stop.coords).sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity)).slice(0, 12);
     }
-    const data = await trans('/v1/bus/stops.json', { lat, lon, radius: 750, type: 'bus_stop', limit: 12 });
-    return data.member.map(stop => ({
-        id: stop.atcocode, name: stop.short_name || stop.name, indicator: stop.indicator, distance: stop.distance,
-        coords: point(stop.latitude, stop.longitude)
-    })).filter(stop => stop.id && stop.coords);
+    return timetable('stops', { selection, coords: [lat, lon] });
 }
 
-async function arrivals(cityId, stop) {
-    if (!/^[a-z0-9]{1,32}$/i.test(stop)) throw failure(400, 'Choose a valid bus stop.');
+async function arrivals(cityId, stop, selection) {
+    if (!/^[a-z0-9:_ .-]{1,100}$/i.test(stop)) throw failure(400, 'Choose a valid stop.');
     if (cityId === 'london') {
-        const data = await tfl('/StopPoint/' + stop + '/Arrivals');
-        return { rows: data.filter(bus => bus.modeName === 'bus').map(bus => ({
-            line: bus.lineName, destination: bus.destinationName || bus.towards, time: bus.expectedArrival, live: true
+        const data = await tfl('/StopPoint/' + encodeURIComponent(stop) + '/Arrivals');
+        return { rows: data.filter(bus => matchesMode(bus.modeName, selection)).map(bus => ({
+            line: bus.lineName, mode: bus.modeName, destination: bus.destinationName || bus.towards, time: bus.expectedArrival, live: true
         })) };
     }
-    const data = await trans('/v1/bus/stop_timetables/' + stop + '.json', { live: true, limit: 15 });
-    return {
-        warning: data.live_error ? 'Live estimates are unavailable. Scheduled times are shown where supplied.' : '',
-        rows: data.departures.filter(bus => bus.status !== 'cancelled').map(bus => ({
-            line: bus.line_name || bus.line, destination: bus.destination, time: bus.best_departure_estimate, live: bus.source === 'siri_vm'
-        }))
-    };
+    const data = await timetable('arrivals', { selection, stop: stop.includes(':') ? stop : 'bee:' + stop });
+    if (selection !== 'train' && process.env.TRANSCAPI_API_KEY && /^[a-z0-9]+$/i.test(data.stopCode || '')) {
+        try {
+            const liveData = await trans('/v1/bus/stop_timetables/' + data.stopCode + '.json', { live: true, limit: 15 });
+            return {
+                warning: liveData.live_error ? 'Live estimates are unavailable. Scheduled times are shown where supplied.' : '',
+                rows: liveData.departures.filter(bus => bus.status !== 'cancelled').map(bus => ({
+                    line: bus.line_name || bus.line, mode: 'bus', destination: bus.destination, time: bus.best_departure_estimate, live: bus.source === 'siri_vm'
+                }))
+            };
+        } catch { /* Fall back to the local timetable. */ }
+    }
+    data.rows.forEach(row => { row.time = tflJourneyTime(row.time); });
+    return data;
 }
 
 function tflPath(leg) {
@@ -172,10 +220,12 @@ function tflJourneyTime(value) {
     return value + (offset || 'Z');
 }
 
-async function journeys(cityId, from, to) {
+async function journeys(cityId, from, to, selection) {
     if (cityId === 'london') {
+        const trains = 'tube,overground,national-rail,dlr,elizabeth-line';
+        const mode = selection === 'bus' ? 'bus,walking' : selection === 'train' ? trains + ',walking' : 'bus,tram,' + trains + ',walking';
         const data = await tfl('/Journey/JourneyResults/' + from.join(',') + '/to/' + to.join(','), {
-            mode: 'bus,walking', journeyPreference: 'leasttime', alternativeRoutes: true
+            mode, journeyPreference: 'leasttime', alternativeRoutes: true
         });
         return (data.journeys || []).map(journey => {
             const legs = journey.legs.map(leg => ({
@@ -192,14 +242,32 @@ async function journeys(cityId, from, to) {
             return {
                 minutes: journey.duration, end: tflJourneyTime(journey.arrivalDateTime), legs,
                 fare: Number.isFinite(journey.fare?.totalCost)
-                    ? { amount: journey.fare.totalCost / 100, label: 'TfL fare estimate', link: tflFareLink }
+                    ? { amount: journey.fare.totalCost / 100, label: 'TfL fare estimate', link: legs.some(leg => railModes.has(leg.mode)) ? 'https://tfl.gov.uk/fares/' : tflFareLink }
                     : hopper(legs.filter(leg => leg.mode !== 'walking'), price, 'Adult TfL Hopper estimate', tflFareLink)
             };
         });
     }
 
+    if (process.env.TRANSCAPI_API_KEY && selection !== 'train') {
+        try {
+            const routes = await transJourneys(from, to, selection);
+            if (routes.length) return routes;
+        } catch { /* The public timetable does not require a key. */ }
+    }
+    const routes = await timetable('journeys', { from, to, selection });
+    for (const route of routes) {
+        route.end = tflJourneyTime(route.end);
+        route.legs.forEach(leg => { leg.time = tflJourneyTime(leg.time); });
+        const transit = route.legs.filter(leg => !isWalking(leg.mode));
+        route.fare = hopper(transit.every(leg => /bee network/i.test(leg.operator || '')) ? transit : [],
+            2, 'Adult Bee Bus Hopper estimate', beeFareLink);
+    }
+    return routes;
+}
+
+async function transJourneys(from, to, selection) {
     const data = await trans('/v1/journey.json', {
-        from_lat: from[0], from_lon: from[1], to_lat: to[0], to_lon: to[1], modes: '', transit_modes: '', limit: 5
+        from_lat: from[0], from_lon: from[1], to_lat: to[0], to_lon: to[1], modes: '', transit_modes: selection === 'bus' ? '' : 'tram,rail', limit: 5
     });
     return data.itineraries.map(journey => {
         const legs = journey.legs.map(leg => ({
@@ -212,7 +280,7 @@ async function journeys(cityId, from, to) {
             approximate: leg.leg_geometry_source === 'planner' && leg.transit,
             endpoints: [point(leg.from?.latitude, leg.from?.longitude), point(leg.to?.latitude, leg.to?.longitude)].filter(Boolean)
         }));
-        const transit = legs.filter(leg => leg.line);
+        const transit = legs.filter(leg => !isWalking(leg.mode));
         const fromFeed = Number.isFinite(journey.fare?.amount_gbp)
             ? { amount: journey.fare.amount_gbp, label: journey.fare.complete ? 'Adult fare estimate' : 'Partial fare estimate', link: beeFareLink }
             : null;
@@ -241,16 +309,19 @@ async function api(url) {
     const id = query.get('city');
     const city = Object.hasOwn(cities, id) ? cities[id] : null;
     if (!city) throw failure(400, 'Select a supported city.');
+    const selection = query.get('mode') || 'bus';
+    if (!['bus', 'train', 'all'].includes(selection)) throw failure(400, 'Choose a valid travel mode.');
     switch (url.pathname) {
         case '/api/places': return places(city, (query.get('q') || '').trim());
-        case '/api/stops': return nearby(id, ...cityPoint(city, query.get('lat'), query.get('lon')));
-        case '/api/arrivals': return arrivals(id, query.get('stop') || '');
+        case '/api/stops': return nearby(id, ...cityPoint(city, query.get('lat'), query.get('lon')), selection);
+        case '/api/arrivals': return arrivals(id, query.get('stop') || '', selection);
         case '/api/vehicles': return vehicles(...cityPoint(city, query.get('lat'), query.get('lon')), (query.get('line') || '').slice(0, 24));
         case '/api/journeys': {
             const from = cityPoint(city, query.get('fromLat'), query.get('fromLon'));
             const to = cityPoint(city, query.get('toLat'), query.get('toLon'));
-            const options = await journeys(id, from, to);
-            return options.filter(option => option.legs.some(leg => leg.mode === 'bus' || leg.mode === 'coach'))
+            const options = await journeys(id, from, to, selection);
+            return options.filter(option => option.legs.some(leg => matchesMode(leg.mode, selection)) &&
+                    option.legs.every(leg => isWalking(leg.mode) || matchesMode(leg.mode, selection)))
                 .sort((a, b) => (Date.parse(a.end) - Date.parse(b.end)) || (a.minutes - b.minutes)).slice(0, 5);
         }
         default: throw failure(404, 'Endpoint not found.');

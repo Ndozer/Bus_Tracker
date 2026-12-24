@@ -26,13 +26,21 @@
     <main class="frame">
         <div class="intro">
             <div><p class="overline" id="network"><span></span> Transport for London</p>
-            <h1>Plan your bus journey</h1>
-            <p>Find the quickest bus route and check departures near you.</p></div>
+            <h1>Plan your journey</h1>
+            <p>Compare bus and rail routes and check departures near you.</p></div>
         </div>
         <div class="dashboard">
             <section class="card planner" aria-labelledby="planner-heading">
                 <div class="card-heading"><div class="symbol" aria-hidden="true">↳</div><h2 id="planner-heading">Journey planner</h2><button type="button" class="subtle swap" id="swap" aria-label="Swap start and destination" title="Swap start and destination">⇅</button></div>
                 <form id="plan">
+                    <fieldset class="travel-mode">
+                        <legend>Travel by</legend>
+                        <div class="mode-options">
+                            <label><input type="radio" name="travel-mode" value="all" checked><span>Bus &amp; rail</span></label>
+                            <label><input type="radio" name="travel-mode" value="bus"><span>Bus only</span></label>
+                            <label><input type="radio" name="travel-mode" value="train"><span>Train only</span></label>
+                        </div>
+                    </fieldset>
                     <div class="fields">
                         <div class="field">
                             <label for="from">From</label>
@@ -57,7 +65,7 @@
             <section class="card map-card" aria-labelledby="map-heading">
                 <div class="card-heading"><div class="symbol" aria-hidden="true">◇</div><h2 id="map-heading">Journey map</h2><label class="toggle"><input type="checkbox" id="track" checked> Live buses</label></div>
                 <div class="map-wrap">
-                    <div id="map" aria-label="Interactive bus journey map"></div>
+                    <div id="map" aria-label="Interactive public transport journey map"></div>
                     <p id="map-error" class="map-error" hidden>The map could not load. Journey details are still available.</p>
                 </div>
                 <div class="map-footer">
@@ -67,13 +75,13 @@
             </section>
             <section class="card departures" aria-labelledby="departure-heading">
                 <div class="card-heading"><div class="symbol" aria-hidden="true">◷</div><h2 id="departure-heading">Nearby departures</h2><button class="subtle" id="refresh" aria-label="Refresh departures" title="Refresh departures">↻</button></div>
-                <label class="stop-select" for="stops">Bus stop</label>
+                    <label class="stop-select" for="stops">Stop or station</label>
                 <select id="stops" disabled><option>Finding nearby stops…</option></select>
                 <p id="departure-status" class="status" role="status"></p>
                 <ul id="departures" class="departure-list"></ul>
             </section>
         </div>
-        <footer><span>Powered by TfL Open Data and TransCAPI (NaPTAN and Bus Open Data Service).</span> Contains public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</a>. Place search by Photon. © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</footer>
+        <footer><span>Powered by TfL Open Data, TransCAPI and <a href="https://www.data.gov.uk/dataset/c3ca6469-7955-4a57-8bfc-58ef2361b797/gm-public-transport-schedules-gtfs">TfGM open timetables</a>. Contains Transport for Greater Manchester data. Contains OS data © Crown copyright and database right 2025. Rail timetables via <a href="https://planarnetwork.github.io/gb-transit/feeds/">GB transit</a>, sourced from Rail Delivery Group, National Rail Enquiries and the Department for Transport.</span> Contains public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</a>. Place search by Photon. © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</footer>
     </main>
 </body>
 </html>

@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const citySelect = $('city');
+const modeInputs = [...document.querySelectorAll('[name="travel-mode"]')];
 const stopSelect = $('stops');
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
 const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' });
@@ -32,6 +33,19 @@ let boardVersion = 0;
 let vehicleVersion = 0;
 let planVersion = 0;
 let geoVersion = 0;
+
+function travelMode() {
+    return modeInputs.find(input => input.checked).value;
+}
+
+function modeLabel(mode) {
+    return ({
+        bus: 'Bus', coach: 'Coach', train: 'Train', rail: 'Train', 'national-rail': 'Train',
+        tube: 'Tube', subway: 'Metro', metro: 'Metro', overground: 'Overground',
+        dlr: 'DLR', 'elizabeth-line': 'Elizabeth line', tflrail: 'Elizabeth line',
+        tram: 'Tram', light_rail: 'Light rail', walk: 'Walk', walking: 'Walk'
+    })[mode] || mode || 'Transit';
+}
 
 const map = window.L ? L.map('map', { scrollWheelZoom: false }).setView([51.5074, -0.1278], 14) : null;
 let stopLayer, routeLayer, vehicleLayer, userLayer;
@@ -70,7 +84,7 @@ function localTime(value) {
 }
 
 async function get(path, params = {}, signal) {
-    const query = new URLSearchParams({ city: cityId || citySelect.value, ...params });
+    const query = new URLSearchParams({ city: cityId || citySelect.value, mode: travelMode(), ...params });
     const response = await fetch('/api/' + path + '?' + query, { signal });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
@@ -238,7 +252,7 @@ async function loadStops() {
     $('departures').replaceChildren();
     stopSelect.disabled = true;
     stopSelect.replaceChildren(new Option('Finding nearby stops…', ''));
-    $('departure-status').textContent = '';
+    $('departure-status').textContent = cityId === 'manchester' ? 'Loading local timetables (first load may take a minute)…' : '';
     stops = [];
     drawStops();
     try {
@@ -247,11 +261,11 @@ async function loadStops() {
         stops = results;
         if (!stops.length) {
             stopSelect.replaceChildren(new Option('No nearby stops', ''));
-            $('departure-status').textContent = 'No bus stops found within 750 m.';
+            $('departure-status').textContent = 'No stops or stations found nearby for this travel mode.';
             return;
         }
         stopSelect.replaceChildren(...stops.map(stop => new Option(
-            stop.name + (stop.indicator ? ' · ' + stop.indicator : ''), stop.id
+            stop.name + (stop.indicator ? ' · ' + stop.indicator : '') + (stop.mode ? ' · ' + stop.mode.split(', ').map(modeLabel).join(', ') : ''), stop.id
         )));
         stopSelect.disabled = false;
         drawStops();
@@ -280,7 +294,7 @@ async function loadArrivals() {
             const item = element('li');
             const direction = element('div');
             direction.append(element('strong', '', bus.destination || 'Destination unavailable'),
-                element('small', '', bus.live ? 'Live prediction' : 'Scheduled'));
+                element('small', '', [bus.mode && modeLabel(bus.mode), bus.live ? 'Live prediction' : 'Scheduled'].filter(Boolean).join(' · ')));
             const time = element('div', 'arrival-time');
             const minutes = Math.ceil((bus.timestamp - now) / 60000);
             time.append(element('strong', '', minutes <= 0 ? 'Due' : minutes + ' min'), element('small', '', localTime(bus.time)));
@@ -303,9 +317,9 @@ function withinArea(coords, candidate = area) {
 async function loadVehicles() {
     const version = ++vehicleVersion;
     const status = $('vehicle-status');
-    if (!$('track').checked || !config.positions || !map) {
+    if (!$('track').checked || travelMode() === 'train' || !config.positions || !map) {
         vehicleLayer?.clearLayers();
-        status.textContent = $('track').checked && map ? 'GPS feed requires a TransCAPI key.' : '';
+        status.textContent = $('track').checked && travelMode() !== 'train' && map ? 'Live GPS positions require a TransCAPI key.' : '';
         return;
     }
     const route = selectedRoute;
@@ -363,7 +377,7 @@ function showRoute(route) {
             bounds.push(...path);
         }
         const item = element('li');
-        const mode = walking ? 'Walk' : [leg.mode === 'coach' ? 'Coach' : 'Bus', leg.line].filter(Boolean).join(' ');
+        const mode = [modeLabel(leg.mode), walking ? '' : leg.line].filter(Boolean).join(' ');
         item.append(element('strong', '', mode), document.createTextNode(
             [localTime(leg.time), [leg.from, leg.to].filter(Boolean).join(' → '),
                 Number.isFinite(leg.minutes) ? leg.minutes + ' min' : ''].filter(Boolean).map(value => ' · ' + value).join('')
@@ -374,12 +388,13 @@ function showRoute(route) {
     marker(routeLayer, to, 'end', 'B', 'Destination');
     if (map) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
     $('steps').replaceChildren(element('h3', '', 'Journey details'), steps);
+    if (route.scheduled) $('steps').append(element('p', '', 'Scheduled timetable. Check the operator for live delays and cancellations.'));
     if (approximate) $('steps').append(element('p', '', 'Some legs have approximate or unavailable map geometry.'));
     if (route.fare?.link) {
         const link = element('a', '', 'Check fare and ticket rules');
         link.href = route.fare.link;
         $('steps').append(link);
-    } else if (cityId === 'manchester') {
+    } else if (cityId === 'manchester' && route.legs.some(leg => leg.mode === 'bus')) {
         const link = element('a', '', 'Bee Bus adult Hopper is £2 on eligible services');
         link.href = 'https://tfgm.com/tickets-and-passes/bus-tickets';
         $('steps').append(link);
@@ -406,23 +421,23 @@ $('plan').addEventListener('submit', async event => {
     const version = planVersion;
     previewPlaces(false);
     $('route-submit').disabled = true;
-    $('plan-status').textContent = 'Finding bus routes…';
+    $('plan-status').textContent = cityId === 'manchester' ? 'Finding routes from published timetables…' : 'Finding routes…';
     try {
         const result = await get('journeys', {
             fromLat: from.coords[0], fromLon: from.coords[1], toLat: to.coords[0], toLon: to.coords[1]
         });
         if (version !== planVersion) return;
         routes = result;
-        $('plan-status').textContent = routes.length ? '' : 'No bus routes were found for this journey.';
+        $('plan-status').textContent = routes.length ? '' : 'No routes were found for this travel mode.';
         $('routes').replaceChildren(...routes.map((route, index) => {
             const button = element('button', 'route-choice');
             button.type = 'button';
             const summary = element('span', 'route-summary');
             summary.append(element('strong', '', (index === 0 ? 'Earliest arrival · ' : '') + route.minutes + ' min'),
                 element('strong', '', route.fare ? pounds.format(route.fare.amount) : 'Fare unavailable'));
-            const lines = route.legs.filter(leg => leg.line).map(leg => leg.line).join(' → ');
+            const lines = route.legs.filter(leg => leg.line).map(leg => modeLabel(leg.mode) + ' ' + leg.line).join(' → ');
             button.append(summary, element('small', '', [lines, localTime(route.end) && 'Arrive ' + localTime(route.end),
-                route.fare?.label].filter(Boolean).join(' · ')));
+                route.scheduled ? 'Scheduled' : '', route.fare?.label].filter(Boolean).join(' · ')));
             button.addEventListener('click', () => showRoute(route));
             return button;
         }));
@@ -549,6 +564,16 @@ function switchCity(refresh = true) {
 }
 
 citySelect.addEventListener('change', () => { if (config) switchCity(); });
+for (const input of modeInputs) {
+    input.addEventListener('change', () => {
+        if (!config) return;
+        clearPlan();
+        previewPlaces(false);
+        loadStops();
+        loadVehicles();
+        if (placeFields.every(field => field.selected)) $('plan').requestSubmit();
+    });
+}
 $('country').addEventListener('change', () => {
     if (!config) return;
     citySelect.replaceChildren(...Object.entries(config.cities).map(([id, city]) => new Option(city.name, id)));
